@@ -1,6 +1,8 @@
 import { useBackgroundLocation } from '@/hooks/use-background-location';
 import { useLocation } from '@/hooks/use-location';
 import { compressRemitoPhoto } from '@/services/compress-photo';
+import { patchRemitoImagen } from '@/services/patch-hoja-remito';
+import { createRemitoUploadQueue, type UploadSnapshot } from '@/services/remito-upload-queue';
 import {
   loadHrScreenState,
   parseDateLocal,
@@ -204,7 +206,25 @@ export default function NuevaHojaRutaScreen() {
   const [isLoadingRoutes, setIsLoadingRoutes] = useState(false);
   const [expandedCards, setExpandedCards] = useState<Set<number>>(new Set());
   const [expandedDetalles, setExpandedDetalles] = useState<Set<string>>(new Set());
-  const [uploadingKey, setUploadingKey] = useState<string | null>(null);
+  const [uploadStates, setUploadStates] = useState<UploadSnapshot>({});
+  const screenMountedRef = useRef(true);
+  const uploadQueueRef = useRef<ReturnType<typeof createRemitoUploadQueue> | null>(null);
+  if (uploadQueueRef.current === null) {
+    uploadQueueRef.current = createRemitoUploadQueue({
+      onChange: (snapshot) => {
+        if (screenMountedRef.current) {
+          setUploadStates(snapshot);
+        }
+      },
+      onGiveUp: () => {
+        Toast.show({
+          type: 'error',
+          text1: 'No se pudo enviar la imagen',
+          text2: 'Podés volver a intentar con ese remito.',
+        });
+      },
+    });
+  }
   const [userRol, setUserRol] = useState('');
   const { requestAndFetch: fetchLocation } = useLocation();
   const { isActive: isTrackingActive, startTracking, stopTracking, lastUpdate } = useBackgroundLocation();
@@ -212,7 +232,8 @@ export default function NuevaHojaRutaScreen() {
     visible: boolean;
     details: string;
     onConfirm: () => void;
-  }>({ visible: false, details: '', onConfirm: () => {} });
+    onCancel: () => void;
+  }>({ visible: false, details: '', onConfirm: () => {}, onCancel: () => {} });
 
   const [motivosRechazo, setMotivosRechazo] = useState<string[]>([]);
   const [isLoadingMotivos, setIsLoadingMotivos] = useState(false);
@@ -242,6 +263,8 @@ export default function NuevaHojaRutaScreen() {
   const [analistaFilters, setAnalistaFilters] = useState<AnalistaFilters>(emptyAnalistaFilters);
   const [hojaNumero, setHojaNumero] = useState('');
   const [busquedaHojaActiva, setBusquedaHojaActiva] = useState(false);
+  const [remitoSolo, setRemitoSolo] = useState('');
+  const [busquedaRemitoActiva, setBusquedaRemitoActiva] = useState(false);
   const selectedDateRef = useRef(selectedDate);
   const analistaFiltersRef = useRef(analistaFilters);
   selectedDateRef.current = selectedDate;
@@ -265,6 +288,9 @@ export default function NuevaHojaRutaScreen() {
   const [isConfirmingDelivery, setIsConfirmingDelivery] = useState(false);
   const [choferesConNotificaciones, setChoferesConNotificaciones] = useState<Map<string, boolean>>(new Map());
   const [isCameraOpen, setIsCameraOpen] = useState(false);
+  const listScrollRef = useRef<ScrollView>(null);
+  const listScrollY = useRef(0);
+  const keepListScroll = useRef(false);
   const [InAppCamera, setInAppCamera] = useState<ComponentType<InAppCameraProps> | null>(null);
   const pendingPhotoRef = useRef<{
     empresa: string;
@@ -273,7 +299,18 @@ export default function NuevaHojaRutaScreen() {
     sucur: string;
     numero: string;
     remitoConfirmado: boolean;
+    locationPromise?: Promise<{
+      coords: { latitude: number; longitude: number; accuracy?: number | null } | null;
+      place: Location.LocationGeocodedAddress | null;
+      permissionDenied: boolean;
+    }>;
   } | null>(null);
+  useEffect(() => {
+    screenMountedRef.current = true;
+    return () => {
+      screenMountedRef.current = false;
+    };
+  }, []);
   const hrHydratedRef = useRef(false);
   const cameraFallbackLock = useRef(false);
 
@@ -513,8 +550,29 @@ export default function NuevaHojaRutaScreen() {
     }
   };
 
+  const pinListScroll = () => {
+    keepListScroll.current = true;
+  };
+
+  const restoreListScroll = () => {
+    if (!keepListScroll.current) {
+      return;
+    }
+    const y = listScrollY.current;
+    requestAnimationFrame(() => {
+      listScrollRef.current?.scrollTo({ y, animated: false });
+    });
+    setTimeout(() => {
+      listScrollRef.current?.scrollTo({ y, animated: false });
+      keepListScroll.current = false;
+    }, 180);
+  };
+
   /** Recarga manteniendo fecha y filtros del analista. */
-  const refreshHojaRuta = async () => {
+  const refreshHojaRuta = async (options?: { keepScroll?: boolean }) => {
+    if (options?.keepScroll) {
+      pinListScroll();
+    }
     await fetchHojaRuta(
       userName,
       userRol,
@@ -522,6 +580,13 @@ export default function NuevaHojaRutaScreen() {
       analistaFiltersRef.current,
     );
   };
+
+  useEffect(() => {
+    if (!keepListScroll.current || isCameraOpen || isLoadingRoutes) {
+      return;
+    }
+    restoreListScroll();
+  }, [isCameraOpen, isLoadingRoutes, hojaRuta]);
 
   const verificarNotificacionesChoferes = async (routes: unknown[]) => {
     // Extraer choferes únicos
@@ -758,7 +823,7 @@ export default function NuevaHojaRutaScreen() {
                   fecha,
                   remito: `${letra}-${sucursal}-${numero}`,
                 });
-                await refreshHojaRuta();
+                await refreshHojaRuta({ keepScroll: true });
                 
                 // 5. Abrir cámara automáticamente para tomar la foto
                 // Se usa setTimeout para dar tiempo a que se cierre el Alert y se muestre el Toast
@@ -1043,7 +1108,7 @@ export default function NuevaHojaRutaScreen() {
       console.warn('[handleTakePhoto] No se pudo obtener la ubicación.');
     }
 
-    return { coords, place, permissionDenied: false as const };
+    return { coords: coords ?? null, place, permissionDenied: false as const };
   };
 
   const persistHrBeforeCamera = async () => {
@@ -1083,13 +1148,12 @@ export default function NuevaHojaRutaScreen() {
     }
 
     const picked = result.assets[0];
-    const compressed = await compressRemitoPhoto(picked.uri);
     return {
-      uri: compressed.uri,
-      width: compressed.width ?? picked.width,
-      height: compressed.height ?? picked.height,
+      uri: picked.uri,
+      width: picked.width,
+      height: picked.height,
       fileSize: picked.fileSize ?? null,
-      mimeType: 'image/jpeg',
+      mimeType: picked.mimeType || 'image/jpeg',
     };
   };
 
@@ -1119,13 +1183,12 @@ export default function NuevaHojaRutaScreen() {
     }
 
     const picked = result.assets[0];
-    const compressed = await compressRemitoPhoto(picked.uri);
     return {
-      uri: compressed.uri,
-      width: compressed.width ?? picked.width,
-      height: compressed.height ?? picked.height,
+      uri: picked.uri,
+      width: picked.width,
+      height: picked.height,
       fileSize: picked.fileSize ?? null,
-      mimeType: 'image/jpeg',
+      mimeType: picked.mimeType || 'image/jpeg',
     };
   };
 
@@ -1149,7 +1212,15 @@ export default function NuevaHojaRutaScreen() {
     numero: string,
     remitoConfirmado = false,
   ) => {
-    pendingPhotoRef.current = { empresa, tdoc, letra, sucur, numero, remitoConfirmado };
+    pendingPhotoRef.current = {
+      empresa,
+      tdoc,
+      letra,
+      sucur,
+      numero,
+      remitoConfirmado,
+      locationPromise: resolveLocationForUpload(),
+    };
     setMapaModal({ visible: false, puntos: [] });
     await persistHrBeforeCamera();
     Toast.show({ type: 'info', text1: 'Abriendo archivos...' });
@@ -1183,13 +1254,11 @@ export default function NuevaHojaRutaScreen() {
         return;
       }
 
-      const compressed = await compressRemitoPhoto(file.uri);
-      await processCapturedPhoto({
-        uri: compressed.uri,
-        width: compressed.width,
-        height: compressed.height,
+      processCapturedPhoto({
+        uri: file.uri,
         fileSize: file.size ?? null,
-        mimeType: 'image/jpeg',
+        mimeType: file.mimeType || 'image/jpeg',
+        fileName: file.name,
       });
     } catch (error) {
       console.warn('[pickImageFromFiles] Selector de archivos no disponible, se abre la galería:', error);
@@ -1231,7 +1300,7 @@ export default function NuevaHojaRutaScreen() {
     ]);
   };
 
-  const processCapturedPhoto = async (asset: {
+  const processCapturedPhoto = (asset: {
     uri: string;
     width?: number;
     height?: number;
@@ -1246,30 +1315,43 @@ export default function NuevaHojaRutaScreen() {
     pendingPhotoRef.current = null;
     const { empresa, tdoc, letra, sucur, numero, remitoConfirmado } = pending;
     const key = `${empresa}-${letra}-${sucur}-${numero}`;
-    setUploadingKey(key);
-    const esPdf = isPdfFile(asset.mimeType, asset.fileName);
+    let locationPromise = pending.locationPromise ?? resolveLocationForUpload();
+    let preparado = asset;
+    let comprimido = isPdfFile(asset.mimeType, asset.fileName);
+    let validada = comprimido;
 
-    const imageMeta = {
-      uri: asset.uri,
-      type: esPdf ? 'application/pdf' : 'image/jpeg',
-      name: esPdf
-        ? (asset.fileName?.toLowerCase().endsWith('.pdf')
-          ? asset.fileName
-          : `remito_${letra}-${sucur}-${numero}.pdf`)
-        : `foto_${letra}-${sucur}-${numero}.jpg`,
-    };
+    const accepted = uploadQueueRef.current?.enqueue(key, async () => {
+      const esPdf = isPdfFile(preparado.mimeType, preparado.fileName);
+      if (!comprimido) {
+        const compressed = await compressRemitoPhoto(preparado.uri);
+        preparado = {
+          ...preparado,
+          uri: compressed.uri,
+          width: compressed.width ?? preparado.width,
+          height: compressed.height ?? preparado.height,
+          mimeType: 'image/jpeg',
+        };
+        comprimido = true;
+      }
 
-    const imagePayload = imageMeta as unknown as Blob;
-
-    const guardarImagen = async () => {
-      const { coords, place, permissionDenied } = await resolveLocationForUpload();
-      if (permissionDenied) {
-        setUploadingKey(null);
+      let ubicacion = await locationPromise;
+      if (ubicacion.permissionDenied) {
         Alert.alert(
           'Permiso de ubicación requerido',
           'Se necesita permiso de ubicación para guardar la foto con coordenadas GPS.',
         );
-        return;
+        return 'fail';
+      }
+      if (!ubicacion.coords) {
+        locationPromise = resolveLocationForUpload();
+        ubicacion = await locationPromise;
+        if (ubicacion.permissionDenied) {
+          Alert.alert(
+            'Permiso de ubicación requerido',
+            'Se necesita permiso de ubicación para guardar la foto con coordenadas GPS.',
+          );
+          return 'fail';
+        }
       }
 
       const usarEndpointAnalista = userRol === 'analista' && remitoConfirmado;
@@ -1277,23 +1359,23 @@ export default function NuevaHojaRutaScreen() {
         ? (usarEndpointAnalista ? 'guardar_pdf_remito_app_analista' : 'guardar_pdf_remito_app')
         : (usarEndpointAnalista ? 'guardar_imagen_remito_app_analista' : 'guardar_imagen_remito_app');
 
-      const coordenadasPayload = coords
+      const coordenadasPayload = ubicacion.coords
         ? {
-            latitude: coords.latitude,
-            longitude: coords.longitude,
-            accuracy: coords.accuracy,
+            latitude: ubicacion.coords.latitude,
+            longitude: ubicacion.coords.longitude,
+            accuracy: ubicacion.coords.accuracy ?? null,
           }
         : null;
 
       if (usarEndpointAnalista && !coordenadasPayload) {
-        setUploadingKey(null);
         Alert.alert(
           'Ubicación requerida',
           'No se pudo obtener GPS. Intentá de nuevo para guardar la imagen.',
         );
-        return;
+        return 'fail';
       }
 
+      const place = ubicacion.place;
       const ubicacionPayload = place
         ? {
             ciudad: place.city ?? null,
@@ -1305,6 +1387,69 @@ export default function NuevaHojaRutaScreen() {
             codigoPostal: place.postalCode ?? null,
           }
         : null;
+
+      const imageMeta = {
+        uri: preparado.uri,
+        type: esPdf ? 'application/pdf' : 'image/jpeg',
+        name: esPdf
+          ? (preparado.fileName?.toLowerCase().endsWith('.pdf')
+            ? preparado.fileName
+            : `remito_${letra}-${sucur}-${numero}.pdf`)
+          : `foto_${letra}-${sucur}-${numero}.jpg`,
+      };
+      const imagePayload = imageMeta as unknown as Blob;
+
+      if (!validada) {
+        try {
+          const validarFormData = new FormData();
+          validarFormData.append('imagen', imagePayload);
+          const validarResponse = await fetch(
+            'https://www.gargano.com.ar/laravel_backend_app/public/api/validar_imagen_remito_app',
+            { method: 'POST', body: validarFormData },
+          );
+          const validarData = await validarResponse.json();
+          if (validarResponse.status === 200 && validarData?.es_valida) {
+            validada = true;
+          } else if (validarResponse.status === 400) {
+            Alert.alert('Error', validarData?.error ? JSON.stringify(validarData.error) : 'La imagen no es válida.');
+            return 'fail';
+          } else if (validarResponse.status >= 500 && validarResponse.status !== 502) {
+            return 'retry';
+          } else {
+            let detalles = '';
+            if (validarResponse.status === 422) {
+              const motivo = validarData?.motivo_rechazo ? String(validarData.motivo_rechazo) : '';
+              const desc = validarData?.descripcion ? String(validarData.descripcion) : '';
+              detalles = [motivo, desc].filter(Boolean).join('\n') || 'Imagen rechazada por Gemini.';
+            } else if (validarResponse.status === 502) {
+              detalles = validarData?.error ? String(validarData.error) : 'API de Gemini no disponible.';
+            } else {
+              detalles = validarData?.error ? JSON.stringify(validarData.error) : 'Error desconocido.';
+            }
+            const decision = await new Promise<'save' | 'cancel'>((resolve) => {
+              setValidationModal({
+                visible: true,
+                details: detalles,
+                onConfirm: () => {
+                  setValidationModal((actual) => ({ ...actual, visible: false }));
+                  resolve('save');
+                },
+                onCancel: () => {
+                  setValidationModal((actual) => ({ ...actual, visible: false }));
+                  resolve('cancel');
+                },
+              });
+            });
+            if (decision === 'cancel') {
+              return 'fail';
+            }
+            validada = true;
+          }
+        } catch (error) {
+          console.error('Error validando imagen:', error);
+          return 'retry';
+        }
+      }
 
       const payloadLog = {
         endpoint,
@@ -1319,9 +1464,9 @@ export default function NuevaHojaRutaScreen() {
         imagen: {
           name: imageMeta.name,
           type: imageMeta.type,
-          fileSize: asset.fileSize ?? null,
-          width: asset.width ?? null,
-          height: asset.height ?? null,
+          fileSize: preparado.fileSize ?? null,
+          width: preparado.width ?? null,
+          height: preparado.height ?? null,
         },
       };
 
@@ -1349,7 +1494,7 @@ export default function NuevaHojaRutaScreen() {
       try {
         const response = await fetch(
           `https://www.gargano.com.ar/laravel_backend_app/public/api/${endpoint}`,
-          { method: 'POST', body: formData }
+          { method: 'POST', body: formData },
         );
         const data = await response.json();
         if (!response.ok) {
@@ -1360,11 +1505,31 @@ export default function NuevaHojaRutaScreen() {
             payload: payloadLog,
             respuesta: data,
           });
+          if (response.status >= 500) {
+            return 'retry';
+          }
           Alert.alert('Error', data?.error ? JSON.stringify(data.error) : (esPdf ? 'No se pudo guardar el PDF.' : 'No se pudo guardar la imagen.'));
-          return;
+          return 'fail';
         }
-        Alert.alert('Éxito', esPdf ? 'PDF guardado correctamente.' : 'Imagen guardada correctamente.');
-        void refreshHojaRuta();
+        if (screenMountedRef.current) {
+          setHojaRuta((prev) => patchRemitoImagen(prev, {
+            empresa,
+            tdoc,
+            letra,
+            sucur: sucur,
+            numero,
+            img_path: typeof data?.img_path === 'string' ? data.img_path : null,
+            img_archivo: typeof data?.img_archivo === 'string' ? data.img_archivo : null,
+            img_estado: data?.img_estado ?? 1,
+            coordenadas: coordenadasPayload ? JSON.stringify(coordenadasPayload) : undefined,
+            ubicacion: ubicacionPayload ? JSON.stringify(ubicacionPayload) : undefined,
+          }));
+          Toast.show({
+            type: 'success',
+            text1: esPdf ? 'PDF guardado' : 'Imagen guardada',
+            text2: 'Podés seguir con otro remito.',
+          });
+        }
         void logAccion('imagen', {
           resultado: 'guardada',
           remito: `${letra}-${sucur}-${numero}`,
@@ -1372,6 +1537,7 @@ export default function NuevaHojaRutaScreen() {
           payload: payloadLog,
           respuesta: data,
         });
+        return 'ok';
       } catch (error) {
         console.error('Error guardando imagen:', error);
         void logAccion('imagen', {
@@ -1385,51 +1551,12 @@ export default function NuevaHojaRutaScreen() {
           remito: `${empresa}-${tdoc}-${letra}-${sucur}-${numero}`,
           payload: payloadLog,
         });
-        Alert.alert('Error', 'No se pudo conectar con el servidor.');
-      } finally {
-        setUploadingKey(null);
+        return 'retry';
       }
-    };
+    });
 
-    if (esPdf) {
-      await guardarImagen();
-      return;
-    }
-
-    try {
-      // Paso 1: validar imagen con Gemini
-      const validarFormData = new FormData();
-      validarFormData.append('imagen', imagePayload);
-
-      const validarResponse = await fetch(
-        'https://www.gargano.com.ar/laravel_backend_app/public/api/validar_imagen_remito_app',
-        { method: 'POST', body: validarFormData }
-      );
-      const validarData = await validarResponse.json();
-
-      if (validarResponse.status === 200 && validarData?.es_valida) {
-        // Imagen válida, guardar directamente
-        await guardarImagen();
-      } else if (validarResponse.status === 400) {
-        setUploadingKey(null);
-        Alert.alert('Error', validarData?.error ? JSON.stringify(validarData.error) : 'La imagen no es válida.');
-      } else {
-        console.error('Error validando imagen:', validarResponse.status, validarData);
-        let detalles = '';
-        if (validarResponse.status === 422) {
-          const motivo = validarData?.motivo_rechazo ? String(validarData.motivo_rechazo) : '';
-          const desc = validarData?.descripcion ? String(validarData.descripcion) : '';
-          detalles = [motivo, desc].filter(Boolean).join('\n') || 'Imagen rechazada por Gemini.';
-        } else if (validarResponse.status === 502) {
-          detalles = validarData?.error ? String(validarData.error) : 'API de Gemini no disponible.';
-        } else {
-          detalles = validarData?.error ? JSON.stringify(validarData.error) : 'Error desconocido.';
-        }
-        setValidationModal({ visible: true, details: detalles, onConfirm: guardarImagen });
-      }
-    } catch (error) {
-      setUploadingKey(null);
-      Alert.alert('Error', 'No se pudo conectar con el servidor.');
+    if (accepted === false) {
+      Toast.show({ type: 'info', text1: 'Esa imagen ya se está enviando' });
     }
   };
 
@@ -1463,13 +1590,22 @@ export default function NuevaHojaRutaScreen() {
     numero: string,
     remitoConfirmado = false,
   ) => {
-    pendingPhotoRef.current = { empresa, tdoc, letra, sucur, numero, remitoConfirmado };
+    pendingPhotoRef.current = {
+      empresa,
+      tdoc,
+      letra,
+      sucur,
+      numero,
+      remitoConfirmado,
+      locationPromise: resolveLocationForUpload(),
+    };
     setMapaModal({ visible: false, puntos: [] });
     await persistHrBeforeCamera();
     Toast.show({ type: 'info', text1: 'Abriendo cámara...' });
     await new Promise<void>((resolve) => {
       InteractionManager.runAfterInteractions(() => resolve());
     });
+    pinListScroll();
     setIsCameraOpen(true);
 
     if (requireOptionalNativeModule('ExpoCamera')) {
@@ -1750,6 +1886,7 @@ export default function NuevaHojaRutaScreen() {
     const cleared = emptyAnalistaFilters();
     setAnalistaFilters(cleared);
     setBusquedaHojaActiva(false);
+    setBusquedaRemitoActiva(false);
     setExpandedCards(new Set());
     logFiltroAnalista('limpiado', selectedDate, analistaFilters);
     if (USE_SERVER_ANALISTA_FILTERS && userRol === 'analista') {
@@ -1765,6 +1902,7 @@ export default function NuevaHojaRutaScreen() {
     }
 
     setBusquedaHojaActiva(true);
+    setBusquedaRemitoActiva(false);
     setExpandedCards(new Set());
     setIsLoadingRoutes(true);
     try {
@@ -1773,6 +1911,7 @@ export default function NuevaHojaRutaScreen() {
       );
       if (!response.ok) {
         setBusquedaHojaActiva(false);
+        setBusquedaRemitoActiva(false);
         Toast.show({ type: 'error', text1: 'No se pudo buscar la hoja de ruta' });
         return;
       }
@@ -1780,6 +1919,7 @@ export default function NuevaHojaRutaScreen() {
       const routes = Array.isArray(data) ? data : Array.isArray(data?.data) ? data.data : [];
       if (routes.length === 0) {
         setBusquedaHojaActiva(false);
+        setBusquedaRemitoActiva(false);
         Toast.show({ type: 'info', text1: 'No se encontró esa hoja de ruta' });
         return;
       }
@@ -1793,6 +1933,7 @@ export default function NuevaHojaRutaScreen() {
     } catch (error) {
       console.error('Error buscando hoja por número:', error);
       setBusquedaHojaActiva(false);
+      setBusquedaRemitoActiva(false);
       Toast.show({ type: 'error', text1: 'No se pudo conectar con el servidor' });
     } finally {
       setIsLoadingRoutes(false);
@@ -1802,12 +1943,64 @@ export default function NuevaHojaRutaScreen() {
   const limpiarBusquedaHoja = () => {
     setHojaNumero('');
     setBusquedaHojaActiva(false);
+    setBusquedaRemitoActiva(false);
+    setExpandedCards(new Set());
+    void fetchHojaRuta(userName, userRol, selectedDate, analistaFilters);
+  };
+
+  const buscarRemitoSolo = async () => {
+    const texto = remitoSolo.trim();
+    if (texto.length < 3) {
+      Toast.show({ type: 'error', text1: 'Ingresá al menos 3 caracteres del remito' });
+      return;
+    }
+
+    setBusquedaRemitoActiva(true);
+    setBusquedaHojaActiva(false);
+    setExpandedCards(new Set());
+    setIsLoadingRoutes(true);
+    try {
+      const response = await fetch(
+        `https://www.gargano.com.ar/laravel_backend_app/public/api/obtener_hoja_ruta_por_remito?remito=${encodeURIComponent(texto)}`,
+      );
+      if (!response.ok) {
+        setBusquedaRemitoActiva(false);
+        Toast.show({ type: 'error', text1: 'No se pudo buscar el remito' });
+        return;
+      }
+      const data = await response.json();
+      const routes = Array.isArray(data) ? data : Array.isArray(data?.data) ? data.data : [];
+      if (routes.length === 0) {
+        setBusquedaRemitoActiva(false);
+        Toast.show({ type: 'info', text1: 'No se encontró ese remito' });
+        return;
+      }
+      setHojaRuta(routes);
+      await verificarNotificacionesChoferes(routes);
+      void logAccion('filtro', {
+        resultado: 'aplicado',
+        busqueda: 'por_remito',
+        remito: texto,
+      });
+    } catch (error) {
+      console.error('Error buscando remito:', error);
+      setBusquedaRemitoActiva(false);
+      Toast.show({ type: 'error', text1: 'No se pudo conectar con el servidor' });
+    } finally {
+      setIsLoadingRoutes(false);
+    }
+  };
+
+  const limpiarBusquedaRemito = () => {
+    setRemitoSolo('');
+    setBusquedaRemitoActiva(false);
     setExpandedCards(new Set());
     void fetchHojaRuta(userName, userRol, selectedDate, analistaFilters);
   };
 
   const applyAnalistaFiltersToServer = () => {
     setBusquedaHojaActiva(false);
+    setBusquedaRemitoActiva(false);
     setExpandedCards(new Set());
     if (userRol === 'analista' && hasAnyAnalistaFilter(analistaFilters)) {
       logFiltroAnalista('aplicado', selectedDate, analistaFilters);
@@ -1821,7 +2014,17 @@ export default function NuevaHojaRutaScreen() {
   return (
     <SafeAreaView style={styles.safeArea}>
       <StatusBar style="light" />
-      <ScrollView contentContainerStyle={styles.content}>
+      <ScrollView
+        ref={listScrollRef}
+        contentContainerStyle={styles.content}
+        scrollEventThrottle={16}
+        onScroll={(event) => {
+          if (keepListScroll.current) {
+            return;
+          }
+          listScrollY.current = event.nativeEvent.contentOffset.y;
+        }}
+      >
         <View style={styles.headerRow}>
           <Pressable
             onPress={() => navigation.dispatch(DrawerActions.openDrawer())}
@@ -1934,6 +2137,7 @@ export default function NuevaHojaRutaScreen() {
                   if (date) {
                     setSelectedDate(date);
                     setBusquedaHojaActiva(false);
+                    setBusquedaRemitoActiva(false);
                     fetchHojaRuta(userName, userRol, date, analistaFilters);
                   }
                 }}
@@ -1954,6 +2158,7 @@ export default function NuevaHojaRutaScreen() {
                 };
                 setAnalistaFilters(nextFilters);
                 setBusquedaHojaActiva(false);
+                setBusquedaRemitoActiva(false);
                 setExpandedCards(new Set());
                 if (hasAnyAnalistaFilter(nextFilters)) {
                   logFiltroAnalista('aplicado', selectedDate, nextFilters);
@@ -2078,6 +2283,46 @@ export default function NuevaHojaRutaScreen() {
                 ) : null}
               </View>
             </View>
+
+            <Text style={[styles.datePickerLabel, { marginTop: 14 }]}>Buscar solo por remito</Text>
+            <Text style={styles.filterHint}>Trae la hoja de ese remito, sin usar la fecha. El listado del día queda hasta que haya un resultado.</Text>
+            <View style={styles.filterInputRow}>
+              <Ionicons name="receipt-outline" size={16} color="#8A96AC" />
+              <TextInput
+                style={styles.filterInput}
+                placeholder="Remito (ej: R-1-1016 o 1016)"
+                placeholderTextColor="#6A7A96"
+                value={remitoSolo}
+                autoCapitalize="characters"
+                onChangeText={setRemitoSolo}
+                onSubmitEditing={() => {
+                  void buscarRemitoSolo();
+                }}
+                returnKeyType="search"
+              />
+            </View>
+            <View style={styles.filterActionsRow}>
+              <Text style={styles.filterResultCount}>
+                {busquedaRemitoActiva ? 'Mostrando la hoja del remito' : 'No reemplaza el listado del día'}
+              </Text>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                <Pressable
+                  onPress={() => {
+                    void buscarRemitoSolo();
+                  }}
+                  style={styles.filterClearButton}
+                >
+                  <Ionicons name="search-outline" size={15} color="#A0C4FF" />
+                  <Text style={[styles.filterClearButtonText, { color: '#A0C4FF' }]}>Buscar</Text>
+                </Pressable>
+                {busquedaRemitoActiva || remitoSolo.trim() ? (
+                  <Pressable onPress={limpiarBusquedaRemito} style={styles.filterClearButton}>
+                    <Ionicons name="close-circle-outline" size={15} color="#E8A0A0" />
+                    <Text style={styles.filterClearButtonText}>Limpiar</Text>
+                  </Pressable>
+                ) : null}
+              </View>
+            </View>
           </View>
         )}
 
@@ -2188,6 +2433,11 @@ export default function NuevaHojaRutaScreen() {
                         const telefono = String(det.telefono || '').trim();
                         const observaciones = observacionesDeRemito(det);
                         const isDetalleExpanded = expandedDetalles.has(detalleKey);
+                        const envioKey = `${empresa}-${letra}-${sucur}-${numero}`;
+                        const envioEstado = uploadStates[envioKey];
+                        const textoEnvio = envioEstado === 'reintentando'
+                          ? 'Reintentando envío. Podés seguir con otro remito.'
+                          : 'Enviando imagen. Podés seguir con otro remito.';
                         return (
                           <View key={`det-${index}-${dIndex}`} style={styles.detalleItem}>
                             <View style={styles.detalleItemLeft}>
@@ -2214,6 +2464,9 @@ export default function NuevaHojaRutaScreen() {
                                   {!isDetalleExpanded && observaciones.length > 0 && (
                                     <Text style={styles.detalleTieneObs}>Tiene observaciones</Text>
                                   )}
+                                  {!isDetalleExpanded && envioEstado ? (
+                                    <Text style={styles.detalleTieneObs}>{textoEnvio}</Text>
+                                  ) : null}
                                 </View>
                                 <Ionicons
                                   name={isDetalleExpanded ? 'chevron-up-outline' : 'chevron-down-outline'}
@@ -2275,13 +2528,13 @@ export default function NuevaHojaRutaScreen() {
                                     {userRol === 'analista' ? (
                                       <Pressable
                                         style={styles.reemplazarImagenButton}
-                                        disabled={uploadingKey !== null}
+                                        disabled={Boolean(envioEstado)}
                                         onPress={() =>
-                                          uploadingKey === null &&
+                                          !envioEstado &&
                                           handleReplaceImage(empresa, tdoc, letra, sucur, numero, confirmado)
                                         }
                                       >
-                                        {uploadingKey === `${empresa}-${letra}-${sucur}-${numero}` ? (
+                                        {envioEstado ? (
                                           <ActivityIndicator size="small" color="#F0D9A0" />
                                         ) : (
                                           <>
@@ -2294,6 +2547,9 @@ export default function NuevaHojaRutaScreen() {
                                   </View>
                                 )
                               }
+                              {envioEstado ? (
+                                <Text style={styles.detalleTieneObs}>{textoEnvio}</Text>
+                              ) : null}
                               {confirmado ? (
                                 <View style={styles.actionButtonsRow}>
                                   <Pressable
@@ -2304,12 +2560,12 @@ export default function NuevaHojaRutaScreen() {
                                   </Pressable>
                                   <Pressable
                                     onPress={() =>
-                                      uploadingKey === null &&
+                                      !envioEstado &&
                                       startCameraCapture(empresa, tdoc, letra, sucur, numero, true)
                                     }
                                     style={styles.cameraButton}
-                                    disabled={uploadingKey !== null && uploadingKey === `${empresa}-${letra}-${sucur}-${numero}`}>
-                                    {uploadingKey === `${empresa}-${letra}-${sucur}-${numero}` ? (
+                                    disabled={Boolean(envioEstado)}>
+                                    {envioEstado ? (
                                       <ActivityIndicator size="small" color="#C8D0F0" />
                                     ) : (
                                       <Ionicons name="camera-outline" size={15} color="#C8D0F0" />
@@ -2318,11 +2574,11 @@ export default function NuevaHojaRutaScreen() {
                                   {userRol === 'analista' ? (
                                     <Pressable
                                       onPress={() =>
-                                        uploadingKey === null &&
+                                        !envioEstado &&
                                         void pickImageFromFiles(empresa, tdoc, letra, sucur, numero, true)
                                       }
                                       style={styles.cameraButton}
-                                      disabled={uploadingKey !== null && uploadingKey === `${empresa}-${letra}-${sucur}-${numero}`}>
+                                      disabled={Boolean(envioEstado)}>
                                       <Ionicons name="folder-open-outline" size={15} color="#C8D0F0" />
                                     </Pressable>
                                   ) : null}
@@ -2593,8 +2849,7 @@ export default function NuevaHojaRutaScreen() {
         visible={validationModal.visible}
         animationType="fade"
         onRequestClose={() => {
-          setValidationModal(v => ({ ...v, visible: false }));
-          setUploadingKey(null);
+          validationModal.onCancel();
         }}
       >
         <View style={styles.modalOverlay}>
@@ -2609,8 +2864,7 @@ export default function NuevaHojaRutaScreen() {
               <Pressable
                 style={styles.modalCancelButton}
                 onPress={() => {
-                  setValidationModal(v => ({ ...v, visible: false }));
-                  setUploadingKey(null);
+                  validationModal.onCancel();
                 }}
               >
                 <Text style={styles.modalCancelText}>Cancelar</Text>
@@ -2618,7 +2872,6 @@ export default function NuevaHojaRutaScreen() {
               <Pressable
                 style={styles.modalConfirmButton}
                 onPress={() => {
-                  setValidationModal(v => ({ ...v, visible: false }));
                   validationModal.onConfirm();
                 }}
               >
