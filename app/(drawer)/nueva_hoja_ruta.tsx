@@ -2244,85 +2244,78 @@ export default function NuevaHojaRutaScreen() {
 
         {(userRol === 'analista' || userRol === 'admin') && (
           <View style={styles.datePickerBlock}>
-            <Text style={styles.datePickerLabel}>Buscar solo por hoja de ruta</Text>
-            <Text style={styles.filterHint}>Trae esa hoja sin usar la fecha. El listado del día queda hasta que haya un resultado.</Text>
-            <View style={styles.filterInputRow}>
-              <Ionicons name="document-text-outline" size={16} color="#8A96AC" />
-              <TextInput
-                style={styles.filterInput}
-                placeholder="Número de hoja (ej: 249252)"
-                placeholderTextColor="#6A7A96"
-                value={hojaNumero}
-                keyboardType="number-pad"
-                onChangeText={setHojaNumero}
-                onSubmitEditing={() => {
-                  void buscarHojaPorNumero();
-                }}
-                returnKeyType="search"
-              />
-            </View>
-            <View style={styles.filterActionsRow}>
-              <Text style={styles.filterResultCount}>
-                {busquedaHojaActiva ? 'Mostrando la hoja buscada' : 'No reemplaza el listado del día'}
-              </Text>
-              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-                <Pressable
-                  onPress={() => {
+            <Text style={styles.datePickerLabel}>Buscar sin fecha</Text>
+            <Text style={styles.filterHint}>Si no hay resultado, el listado del día se mantiene.</Text>
+
+            <View style={styles.soloSearchRow}>
+              <View style={[styles.filterInputRow, styles.soloSearchField, busquedaHojaActiva && styles.soloSearchFieldActive]}>
+                <Ionicons name="document-text-outline" size={16} color="#8A96AC" />
+                <TextInput
+                  style={styles.filterInput}
+                  placeholder="Hoja, ej. 249252"
+                  placeholderTextColor="#6A7A96"
+                  value={hojaNumero}
+                  keyboardType="number-pad"
+                  onChangeText={setHojaNumero}
+                  onSubmitEditing={() => {
                     void buscarHojaPorNumero();
                   }}
-                  style={styles.filterClearButton}
-                >
-                  <Ionicons name="search-outline" size={15} color="#A0C4FF" />
-                  <Text style={[styles.filterClearButtonText, { color: '#A0C4FF' }]}>Buscar</Text>
-                </Pressable>
+                  returnKeyType="search"
+                />
                 {busquedaHojaActiva || hojaNumero.trim() ? (
-                  <Pressable onPress={limpiarBusquedaHoja} style={styles.filterClearButton}>
-                    <Ionicons name="close-circle-outline" size={15} color="#E8A0A0" />
-                    <Text style={styles.filterClearButtonText}>Limpiar</Text>
+                  <Pressable onPress={limpiarBusquedaHoja} hitSlop={8} accessibilityLabel="Limpiar hoja de ruta">
+                    <Ionicons name="close-circle" size={18} color="#E8A0A0" />
                   </Pressable>
                 ) : null}
               </View>
+              <Pressable
+                onPress={() => {
+                  void buscarHojaPorNumero();
+                }}
+                style={styles.soloSearchButton}
+                accessibilityLabel="Buscar hoja de ruta"
+              >
+                <Ionicons name="search" size={18} color="#F2F5FB" />
+              </Pressable>
             </View>
 
-            <Text style={[styles.datePickerLabel, { marginTop: 14 }]}>Buscar solo por remito</Text>
-            <Text style={styles.filterHint}>Trae la hoja de ese remito, sin usar la fecha. El listado del día queda hasta que haya un resultado.</Text>
-            <View style={styles.filterInputRow}>
-              <Ionicons name="receipt-outline" size={16} color="#8A96AC" />
-              <TextInput
-                style={styles.filterInput}
-                placeholder="Remito (ej: R-1-1016 o 1016)"
-                placeholderTextColor="#6A7A96"
-                value={remitoSolo}
-                autoCapitalize="characters"
-                onChangeText={setRemitoSolo}
-                onSubmitEditing={() => {
-                  void buscarRemitoSolo();
-                }}
-                returnKeyType="search"
-              />
-            </View>
-            <View style={styles.filterActionsRow}>
-              <Text style={styles.filterResultCount}>
-                {busquedaRemitoActiva ? 'Mostrando la hoja del remito' : 'No reemplaza el listado del día'}
-              </Text>
-              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-                <Pressable
-                  onPress={() => {
+            <View style={styles.soloSearchRow}>
+              <View style={[styles.filterInputRow, styles.soloSearchField, busquedaRemitoActiva && styles.soloSearchFieldActive]}>
+                <Ionicons name="receipt-outline" size={16} color="#8A96AC" />
+                <TextInput
+                  style={styles.filterInput}
+                  placeholder="Remito, ej. R-1-1016"
+                  placeholderTextColor="#6A7A96"
+                  value={remitoSolo}
+                  autoCapitalize="characters"
+                  onChangeText={setRemitoSolo}
+                  onSubmitEditing={() => {
                     void buscarRemitoSolo();
                   }}
-                  style={styles.filterClearButton}
-                >
-                  <Ionicons name="search-outline" size={15} color="#A0C4FF" />
-                  <Text style={[styles.filterClearButtonText, { color: '#A0C4FF' }]}>Buscar</Text>
-                </Pressable>
+                  returnKeyType="search"
+                />
                 {busquedaRemitoActiva || remitoSolo.trim() ? (
-                  <Pressable onPress={limpiarBusquedaRemito} style={styles.filterClearButton}>
-                    <Ionicons name="close-circle-outline" size={15} color="#E8A0A0" />
-                    <Text style={styles.filterClearButtonText}>Limpiar</Text>
+                  <Pressable onPress={limpiarBusquedaRemito} hitSlop={8} accessibilityLabel="Limpiar remito">
+                    <Ionicons name="close-circle" size={18} color="#E8A0A0" />
                   </Pressable>
                 ) : null}
               </View>
+              <Pressable
+                onPress={() => {
+                  void buscarRemitoSolo();
+                }}
+                style={styles.soloSearchButton}
+                accessibilityLabel="Buscar remito"
+              >
+                <Ionicons name="search" size={18} color="#F2F5FB" />
+              </Pressable>
             </View>
+
+            {busquedaHojaActiva || busquedaRemitoActiva ? (
+              <Text style={styles.soloSearchStatus}>
+                {busquedaHojaActiva ? 'Mostrando la hoja buscada' : 'Mostrando la hoja del remito'}
+              </Text>
+            ) : null}
           </View>
         )}
 
@@ -3851,6 +3844,33 @@ const styles = StyleSheet.create({
     color: '#E8ECF7',
     fontSize: 14,
     paddingVertical: 4,
+  },
+  soloSearchRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginBottom: 8,
+  },
+  soloSearchField: {
+    flex: 1,
+    marginBottom: 0,
+  },
+  soloSearchFieldActive: {
+    borderColor: '#926FA9',
+  },
+  soloSearchButton: {
+    width: 44,
+    height: 44,
+    borderRadius: 8,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: '#3A5080',
+  },
+  soloSearchStatus: {
+    color: '#A0C4FF',
+    fontSize: 12,
+    fontWeight: '600',
+    marginTop: 2,
   },
   filterActionsRow: {
     flexDirection: 'row',
