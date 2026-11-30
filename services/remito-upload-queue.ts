@@ -2,13 +2,27 @@ export type UploadAttemptResult = 'ok' | 'retry' | 'fail';
 
 export type UploadStatus = 'enviando' | 'reintentando';
 
-export type UploadSnapshot = Record<string, UploadStatus>;
+export type UploadPhase = 'confirmando' | 'enviando';
+
+export type UploadJobView = {
+  status: UploadStatus;
+  phase: UploadPhase;
+  label: string;
+  startedAt: number;
+};
+
+export type UploadSnapshot = Record<string, UploadJobView>;
+
+export type UploadPhaseReporter = (phase: UploadPhase) => void;
 
 type UploadJob = {
   key: string;
   attempts: number;
   status: UploadStatus;
-  run: () => Promise<UploadAttemptResult>;
+  phase: UploadPhase;
+  label: string;
+  startedAt: number;
+  run: (report: UploadPhaseReporter) => Promise<UploadAttemptResult>;
 };
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
@@ -27,7 +41,12 @@ export function createRemitoUploadQueue(options?: {
   const snapshot = (): UploadSnapshot => {
     const next: UploadSnapshot = {};
     for (const job of jobs) {
-      next[job.key] = job.status;
+      next[job.key] = {
+        status: job.status,
+        phase: job.phase,
+        label: job.label,
+        startedAt: job.startedAt,
+      };
     }
     return next;
   };
@@ -45,11 +64,19 @@ export function createRemitoUploadQueue(options?: {
       while (jobs.length > 0) {
         const job = jobs[0];
         job.status = job.attempts === 0 ? 'enviando' : 'reintentando';
+        job.startedAt = Date.now();
         publish();
 
         let result: UploadAttemptResult = 'retry';
+        const report: UploadPhaseReporter = (phase) => {
+          if (job.phase !== phase) {
+            job.startedAt = Date.now();
+          }
+          job.phase = phase;
+          publish();
+        };
         try {
-          result = await job.run();
+          result = await job.run(report);
         } catch {
           result = 'retry';
         }
@@ -86,11 +113,23 @@ export function createRemitoUploadQueue(options?: {
   };
 
   return {
-    enqueue(key: string, run: () => Promise<UploadAttemptResult>) {
+    enqueue(
+      key: string,
+      run: (report: UploadPhaseReporter) => Promise<UploadAttemptResult>,
+      meta?: { label?: string; phase?: UploadPhase },
+    ) {
       if (jobs.some((job) => job.key === key)) {
         return false;
       }
-      jobs.push({ key, attempts: 0, status: 'enviando', run });
+      jobs.push({
+        key,
+        attempts: 0,
+        status: 'enviando',
+        phase: meta?.phase ?? 'enviando',
+        label: meta?.label ?? key,
+        startedAt: Date.now(),
+        run,
+      });
       publish();
       void pump();
       return true;

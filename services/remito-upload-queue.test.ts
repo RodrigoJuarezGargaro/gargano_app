@@ -28,7 +28,8 @@ test('encola dos remitos y los envía en orden sin bloquear el segundo', async (
   assert.equal(primero, true);
   assert.equal(segundo, true);
   assert.equal(repetido, false);
-  assert.deepEqual(queue.snapshot(), { 'remito-a': 'enviando', 'remito-b': 'enviando' });
+  assert.equal(queue.snapshot()['remito-a']?.status, 'enviando');
+  assert.equal(queue.snapshot()['remito-b']?.status, 'enviando');
 
   await new Promise((resolve) => setTimeout(resolve, 0));
   soltarPrimero('ok');
@@ -47,7 +48,7 @@ test('si falla la red reintenta y después marca la foto como enviada', async ()
     wait: inmediato,
     onChange: (snapshot) => {
       if (snapshot['remito-a']) {
-        estados.push(snapshot['remito-a']);
+        estados.push(snapshot['remito-a'].status);
       }
     },
   });
@@ -86,5 +87,33 @@ test('al agotar los reintentos avisa y libera el remito', async () => {
 
   assert.equal(intentos, 2);
   assert.deepEqual(abandonados, ['remito-a']);
+  assert.deepEqual(queue.snapshot(), {});
+});
+
+test('puede pasar de confirmar la entrega a enviar la foto', async () => {
+  const fases: string[] = [];
+  const inicios: number[] = [];
+  const queue = createRemitoUploadQueue({
+    wait: inmediato,
+    onChange: (snapshot) => {
+      const job = snapshot['R-2-1'];
+      if (job) {
+        fases.push(`${job.status}:${job.phase}:${job.label}`);
+        inicios.push(job.startedAt);
+      }
+    },
+  });
+
+  queue.enqueue('R-2-1', async (report) => {
+    report('confirmando');
+    report('enviando');
+    return 'ok';
+  }, { label: 'R-2-1', phase: 'confirmando' });
+
+  await new Promise((resolve) => setTimeout(resolve, 0));
+
+  assert.equal(fases.includes('enviando:confirmando:R-2-1'), true);
+  assert.equal(fases.includes('enviando:enviando:R-2-1'), true);
+  assert.ok(inicios.every((inicio) => Number.isFinite(inicio) && inicio > 0));
   assert.deepEqual(queue.snapshot(), {});
 });

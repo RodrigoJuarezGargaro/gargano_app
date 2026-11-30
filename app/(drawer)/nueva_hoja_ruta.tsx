@@ -2,7 +2,7 @@ import { useBackgroundLocation } from '@/hooks/use-background-location';
 import { useLocation } from '@/hooks/use-location';
 import { compressRemitoPhoto } from '@/services/compress-photo';
 import { patchRemitoImagen } from '@/services/patch-hoja-remito';
-import { createRemitoUploadQueue, type UploadSnapshot } from '@/services/remito-upload-queue';
+import { createRemitoUploadQueue, type UploadJobView, type UploadSnapshot } from '@/services/remito-upload-queue';
 import {
   loadHrScreenState,
   parseDateLocal,
@@ -21,7 +21,6 @@ import * as Location from 'expo-location';
 import { requireOptionalNativeModule } from 'expo-modules-core';
 import { useRouter } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
-import LottieView from 'lottie-react-native';
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentType } from 'react';
 import { ActivityIndicator, Alert, Dimensions, InteractionManager, Linking, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import MapView, { Marker, Polyline } from 'react-native-maps';
@@ -190,6 +189,37 @@ const filterHojaRutaForAnalista = (
     .filter(Boolean) as Record<string, unknown>[];
 };
 
+type ConfirmacionEntrega = {
+  hruta_d: string;
+  cliente: string;
+  empresa: string;
+  tdoc: string;
+  letra: string;
+  sucursal: string;
+  numero: string;
+  fecha: string;
+};
+
+const formatearDuracion = (ms: number) => {
+  const total = Math.max(0, Math.floor(ms / 1000));
+  const minutos = Math.floor(total / 60);
+  const segundos = total % 60;
+  if (minutos === 0) return `${segundos} s`;
+  return `${minutos} min ${segundos} s`;
+};
+
+const textoTrabajoEnCola = (job: UploadJobView, ahora: number) => {
+  const duracion = formatearDuracion(ahora - job.startedAt);
+  if (job.status === 'reintentando') {
+    return job.phase === 'confirmando'
+      ? `Reintentando confirmación ${job.label} · ${duracion}`
+      : `Reintentando foto ${job.label} · ${duracion}`;
+  }
+  return job.phase === 'confirmando'
+    ? `Confirmando ${job.label} · ${duracion}`
+    : `Enviando foto ${job.label} · ${duracion}`;
+};
+
 const formatDateLocal = (date: Date) => {
   const y = date.getFullYear();
   const m = String(date.getMonth() + 1).padStart(2, '0');
@@ -207,6 +237,8 @@ export default function NuevaHojaRutaScreen() {
   const [expandedCards, setExpandedCards] = useState<Set<number>>(new Set());
   const [expandedDetalles, setExpandedDetalles] = useState<Set<string>>(new Set());
   const [uploadStates, setUploadStates] = useState<UploadSnapshot>({});
+  const [relojEnvio, setRelojEnvio] = useState(() => Date.now());
+  const hayEnvios = Object.keys(uploadStates).length > 0;
   const screenMountedRef = useRef(true);
   const uploadQueueRef = useRef<ReturnType<typeof createRemitoUploadQueue> | null>(null);
   if (uploadQueueRef.current === null) {
@@ -219,12 +251,18 @@ export default function NuevaHojaRutaScreen() {
       onGiveUp: () => {
         Toast.show({
           type: 'error',
-          text1: 'No se pudo enviar la imagen',
+          text1: 'No se pudo completar el envío',
           text2: 'Podés volver a intentar con ese remito.',
         });
       },
     });
   }
+  useEffect(() => {
+    if (!hayEnvios) return;
+    setRelojEnvio(Date.now());
+    const id = setInterval(() => setRelojEnvio(Date.now()), 1000);
+    return () => clearInterval(id);
+  }, [hayEnvios]);
   const [userRol, setUserRol] = useState('');
   const { requestAndFetch: fetchLocation } = useLocation();
   const { isActive: isTrackingActive, startTracking, stopTracking, lastUpdate } = useBackgroundLocation();
@@ -285,7 +323,8 @@ export default function NuevaHojaRutaScreen() {
     loading: boolean;
     error: boolean;
   }>({ visible: false, url: '', titulo: '', isPdf: false, loading: false, error: false });
-  const [isConfirmingDelivery, setIsConfirmingDelivery] = useState(false);
+  const [colaAbierta, setColaAbierta] = useState(false);
+  const confirmacionAlCapturarRef = useRef<ConfirmacionEntrega | null>(null);
   const [choferesConNotificaciones, setChoferesConNotificaciones] = useState<Map<string, boolean>>(new Map());
   const [isCameraOpen, setIsCameraOpen] = useState(false);
   const listScrollRef = useRef<ScrollView>(null);
@@ -299,6 +338,7 @@ export default function NuevaHojaRutaScreen() {
     sucur: string;
     numero: string;
     remitoConfirmado: boolean;
+    confirmacion?: ConfirmacionEntrega;
     locationPromise?: Promise<{
       coords: { latitude: number; longitude: number; accuracy?: number | null } | null;
       place: Location.LocationGeocodedAddress | null;
@@ -660,6 +700,78 @@ export default function NuevaHojaRutaScreen() {
     );
   };
 
+  const resultadoDeRespuesta = (response: Response): 'ok' | 'retry' | 'fail' => {
+    if (response.ok) return 'ok';
+    return response.status >= 500 ? 'retry' : 'fail';
+  };
+
+  const confirmarEntregaEnServidor = async (datos: ConfirmacionEntrega): Promise<'ok' | 'retry' | 'fail'> => {
+    const remito = `${datos.letra}-${datos.sucursal}-${datos.numero}`;
+    void logAccion('confirmacion', {
+      resultado: 'iniciado',
+      hruta_d: datos.hruta_d,
+      cliente: datos.cliente,
+      empresa: datos.empresa,
+      tdoc: datos.tdoc,
+      letra: datos.letra,
+      sucursal: datos.sucursal,
+      numero: datos.numero,
+      fecha: datos.fecha,
+      remito,
+    });
+    try {
+      const response = await fetch(
+        'https://www.gargano.com.ar/laravel_backend_app/public/api/confirmar_entrega_remito_app',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+          body: JSON.stringify({
+            empresa: datos.empresa,
+            tdoc: datos.tdoc,
+            letra: datos.letra,
+            sucursal: datos.sucursal,
+            numero: datos.numero,
+            fecha: datos.fecha,
+            hruta_d: parseInt(datos.hruta_d, 10),
+            usuario: userName,
+          }),
+        },
+      );
+      const data = await response.json();
+      if (!response.ok || !data?.confirmado) {
+        if (response.ok || response.status < 500) {
+          Toast.show({ type: 'error', text1: data?.error ? (typeof data.error === 'string' ? data.error : JSON.stringify(data.error)) : 'No se pudo confirmar la entrega.' });
+        }
+        return response.ok ? 'fail' : resultadoDeRespuesta(response);
+      }
+
+      void logAccion('confirmacion', {
+        resultado: 'ok',
+        hruta_d: datos.hruta_d,
+        cliente: datos.cliente,
+        empresa: datos.empresa,
+        tdoc: datos.tdoc,
+        letra: datos.letra,
+        sucursal: datos.sucursal,
+        numero: datos.numero,
+        fecha: datos.fecha,
+        remito,
+      });
+      return 'ok';
+    } catch (error) {
+      console.error('Error confirmando entrega:', error);
+      void logAccion('confirmacion', {
+        resultado: 'error',
+        hruta_d: datos.hruta_d,
+        cliente: datos.cliente,
+        empresa: datos.empresa,
+        remito,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return 'retry';
+    }
+  };
+
   const handleConfirmDelivery = (
     hruta_d: string,
     cliente: string,
@@ -673,20 +785,13 @@ export default function NuevaHojaRutaScreen() {
     const esAnalista = userRol === 'analista';
     Alert.alert(
       '¿Confirmar entrega?',
-      esAnalista
-        ? `Cliente: ${cliente}\nHoja de ruta: ${hruta_d}\n\nAl confirmar, vas a poder abrir la cámara o elegir un archivo de la galería del teléfono.`
-        : `Cliente: ${cliente}\nHoja de ruta: ${hruta_d}\n\nAl confirmar, se te pedirá tomar una foto de la entrega.`,
+      `Cliente: ${cliente}\nHoja de ruta: ${hruta_d}\n\nSe abre la cámara ahora. La confirmación y la foto se envían después, y podés seguir usando la app.`,
       [
-        {
-          text: 'Cancelar',
-          style: 'cancel',
-        },
+        { text: 'Cancelar', style: 'cancel' },
         {
           text: esAnalista ? 'Confirmar' : 'Confirmar y tomar foto',
-          onPress: async () => {
-            setIsConfirmingDelivery(true);
-            void logAccion('confirmacion', {
-              resultado: 'iniciado',
+          onPress: () => {
+            confirmacionAlCapturarRef.current = {
               hruta_d,
               cliente,
               empresa,
@@ -695,162 +800,11 @@ export default function NuevaHojaRutaScreen() {
               sucursal,
               numero,
               fecha,
-              remito: `${letra}-${sucursal}-${numero}`,
-            });
-            try {
-              // 1. Verificar si el remito existe
-              const existeResponse = await fetch(
-                'https://www.gargano.com.ar/laravel_backend_app/public/api/existe_hoja_ruta_rem_cab_app',
-                {
-                  method: 'POST',
-                  headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
-                  body: JSON.stringify({
-                    empresa,
-                    tdoc,
-                    letra,
-                    sucursal,
-                    numero,
-                    fecha,
-                    hruta_d: parseInt(hruta_d, 10),
-                  }),
-                }
-              );
-              const existeData = await existeResponse.json();
-              if (!existeResponse.ok) {
-                setIsConfirmingDelivery(false);
-                Toast.show({ type: 'error', text1: existeData?.error ? JSON.stringify(existeData.error) : 'No se pudo verificar el remito.' });
-                return;
-              }
-
-              if (!existeData?.existe) {
-                // 2. Si no existe, insertar
-                const insertarResponse = await fetch(
-                  'https://www.gargano.com.ar/laravel_backend_app/public/api/insertar_remito_app',
-                  {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
-                    body: JSON.stringify({
-                      empresa,
-                      tdoc,
-                      letra,
-                      sucursal,
-                      numero,
-                      hruta_d: parseInt(hruta_d, 10),
-                      usuario: userName,
-                    }),
-                  }
-                );
-                const insertarData = await insertarResponse.json();
-                if (!insertarResponse.ok) {
-                  // Toast.show({ type: 'error', text1: insertarData?.error ? JSON.stringify(insertarData.error) : 'No se pudo insertar el remito.' });
-                  console.error('Error insertando remito:', insertarResponse.status, insertarData);
-                  setIsConfirmingDelivery(false);
-                  return;
-                }
-
-                if (!insertarData?.insertado) {
-                  console.error('Error insertando remito:', insertarResponse.status, insertarData);
-                  setIsConfirmingDelivery(false);
-                  Toast.show({ type: 'error', text1: 'No se pudo insertar el remito.' });
-                  return;
-                }
-              } else {
-                // 3. Si existe, actualizar
-                const actualizarResponse = await fetch(
-                  'https://www.gargano.com.ar/laravel_backend_app/public/api/actualizar_remito_app_fecha_actual',
-                  {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
-                    body: JSON.stringify({
-                      empresa,
-                      tdoc,
-                      letra,
-                      sucursal,
-                      numero,
-                      hruta_d: parseInt(hruta_d, 10),
-                      usuario: userName,
-                    }),
-                  }
-                );
-                const actualizarData = await actualizarResponse.json();
-                if (!actualizarResponse.ok) {
-                  setIsConfirmingDelivery(false);
-                  Toast.show({ type: 'error', text1: actualizarData?.error ? JSON.stringify(actualizarData.error) : 'No se pudo actualizar el remito.' });
-                  return;
-                }
-
-                if (!actualizarData?.actualizado) {
-                  setIsConfirmingDelivery(false);
-                  Toast.show({ type: 'error', text1: 'No se pudo actualizar el remito.' });
-                  return;
-                }
-              }
-
-              // 4. Paso final: guardar fecha de entrega
-              const guardarFechaResponse = await fetch(
-                'https://www.gargano.com.ar/laravel_backend_app/public/api/guardar_fecha_entrega_remito_app',
-                {
-                  method: 'POST',
-                  headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
-                  body: JSON.stringify({
-                    empresa,
-                    tdoc,
-                    letra,
-                    sucursal,
-                    numero,
-                  }),
-                }
-              );
-              const guardarFechaData = await guardarFechaResponse.json();
-              if (!guardarFechaResponse.ok) {
-                setIsConfirmingDelivery(false);
-                Toast.show({ type: 'error', text1: guardarFechaData?.error ? JSON.stringify(guardarFechaData.error) : 'No se pudo guardar la fecha de entrega.' });
-                return;
-              }
-
-              if (guardarFechaData?.actualizado) {
-                updateDetalleOptimistically(empresa, tdoc, letra, sucursal, numero, true);
-                Toast.show({ type: 'success', text1: 'Entrega confirmada correctamente.' });
-                void logAccion('confirmacion', {
-                  resultado: 'ok',
-                  hruta_d,
-                  cliente,
-                  empresa,
-                  tdoc,
-                  letra,
-                  sucursal,
-                  numero,
-                  fecha,
-                  remito: `${letra}-${sucursal}-${numero}`,
-                });
-                await refreshHojaRuta({ keepScroll: true });
-                
-                // 5. Abrir cámara automáticamente para tomar la foto
-                // Se usa setTimeout para dar tiempo a que se cierre el Alert y se muestre el Toast
-                setTimeout(() => {
-                  setIsConfirmingDelivery(false);
-                  handleTakePhoto(empresa, tdoc, letra, sucursal, numero, true);
-                }, 500);
-              } else {
-                setIsConfirmingDelivery(false);
-                Toast.show({ type: 'error', text1: 'No se pudo guardar la fecha de entrega.' });
-              }
-            } catch (error) {
-              console.error('Error confirmando entrega:', error);
-              setIsConfirmingDelivery(false);
-              void logAccion('confirmacion', {
-                resultado: 'error',
-                hruta_d,
-                cliente,
-                empresa,
-                remito: `${letra}-${sucursal}-${numero}`,
-                error: error instanceof Error ? error.message : String(error),
-              });
-              Toast.show({ type: 'error', text1: 'No se pudo conectar con el servidor.' });
-            }
+            };
+            handleTakePhoto(empresa, tdoc, letra, sucursal, numero, true);
           },
         },
-      ]
+      ],
     );
   };
 
@@ -1219,8 +1173,10 @@ export default function NuevaHojaRutaScreen() {
       sucur,
       numero,
       remitoConfirmado,
+      confirmacion: confirmacionAlCapturarRef.current ?? undefined,
       locationPromise: resolveLocationForUpload(),
     };
+    confirmacionAlCapturarRef.current = null;
     setMapaModal({ visible: false, puntos: [] });
     await persistHrBeforeCamera();
     Toast.show({ type: 'info', text1: 'Abriendo archivos...' });
@@ -1282,7 +1238,13 @@ export default function NuevaHojaRutaScreen() {
     message = 'Podés tomar una foto o elegir una imagen o un PDF del teléfono.',
   ) => {
     Alert.alert(title, message, [
-      { text: 'Cancelar', style: 'cancel' },
+      {
+        text: 'Cancelar',
+        style: 'cancel',
+        onPress: () => {
+          confirmacionAlCapturarRef.current = null;
+        },
+      },
       {
         text: 'Cámara',
         onPress: () =>
@@ -1313,14 +1275,35 @@ export default function NuevaHojaRutaScreen() {
       return;
     }
     pendingPhotoRef.current = null;
-    const { empresa, tdoc, letra, sucur, numero, remitoConfirmado } = pending;
+    const { empresa, tdoc, letra, sucur, numero, remitoConfirmado, confirmacion } = pending;
     const key = `${empresa}-${letra}-${sucur}-${numero}`;
+    const etiqueta = `${letra}-${sucur}-${numero}`;
     let locationPromise = pending.locationPromise ?? resolveLocationForUpload();
     let preparado = asset;
     let comprimido = isPdfFile(asset.mimeType, asset.fileName);
     let validada = comprimido;
+    let confirmacionLista = !confirmacion;
 
-    const accepted = uploadQueueRef.current?.enqueue(key, async () => {
+    const accepted = uploadQueueRef.current?.enqueue(key, async (setFase) => {
+      if (!confirmacionLista && confirmacion) {
+        setFase('confirmando');
+        const resultadoConfirmacion = await confirmarEntregaEnServidor(confirmacion);
+        if (resultadoConfirmacion !== 'ok') {
+          return resultadoConfirmacion;
+        }
+        confirmacionLista = true;
+        if (screenMountedRef.current) {
+          updateDetalleOptimistically(
+            confirmacion.empresa,
+            confirmacion.tdoc,
+            confirmacion.letra,
+            confirmacion.sucursal,
+            confirmacion.numero,
+            true,
+          );
+        }
+      }
+      setFase('enviando');
       const esPdf = isPdfFile(preparado.mimeType, preparado.fileName);
       if (!comprimido) {
         const compressed = await compressRemitoPhoto(preparado.uri);
@@ -1526,8 +1509,8 @@ export default function NuevaHojaRutaScreen() {
           }));
           Toast.show({
             type: 'success',
-            text1: esPdf ? 'PDF guardado' : 'Imagen guardada',
-            text2: 'Podés seguir con otro remito.',
+            text1: confirmacion ? 'Entrega confirmada' : (esPdf ? 'PDF guardado' : 'Imagen guardada'),
+            text2: confirmacion ? 'La foto se envió. Podés seguir con otro remito.' : 'Podés seguir con otro remito.',
           });
         }
         void logAccion('imagen', {
@@ -1553,6 +1536,9 @@ export default function NuevaHojaRutaScreen() {
         });
         return 'retry';
       }
+    }, {
+      label: etiqueta,
+      phase: confirmacion ? 'confirmando' : 'enviando',
     });
 
     if (accepted === false) {
@@ -1597,8 +1583,10 @@ export default function NuevaHojaRutaScreen() {
       sucur,
       numero,
       remitoConfirmado,
+      confirmacion: confirmacionAlCapturarRef.current ?? undefined,
       locationPromise: resolveLocationForUpload(),
     };
+    confirmacionAlCapturarRef.current = null;
     setMapaModal({ visible: false, puntos: [] });
     await persistHrBeforeCamera();
     Toast.show({ type: 'info', text1: 'Abriendo cámara...' });
@@ -2428,9 +2416,9 @@ export default function NuevaHojaRutaScreen() {
                         const isDetalleExpanded = expandedDetalles.has(detalleKey);
                         const envioKey = `${empresa}-${letra}-${sucur}-${numero}`;
                         const envioEstado = uploadStates[envioKey];
-                        const textoEnvio = envioEstado === 'reintentando'
-                          ? 'Reintentando envío. Podés seguir con otro remito.'
-                          : 'Enviando imagen. Podés seguir con otro remito.';
+                        const textoEnvio = !envioEstado
+                          ? ''
+                          : `${textoTrabajoEnCola(envioEstado, relojEnvio)}. Podés seguir con otro remito.`;
                         return (
                           <View key={`det-${index}-${dIndex}`} style={styles.detalleItem}>
                             <View style={styles.detalleItemLeft}>
@@ -2962,38 +2950,26 @@ export default function NuevaHojaRutaScreen() {
         </View>
       </Modal>
 
-      {isConfirmingDelivery && (
-        <View style={styles.loaderOverlay}>
-          <View style={styles.loaderContainer}>
-            <LottieView
-              source={require('../../assets/lottie/Delivery_Truck_Loading.json')}
-              autoPlay
-              loop
-              colorFilters={[
-                'wind_blow',
-                'Eind_blow2',
-                'wheels_in_rr',
-                'wheels_in_fr',
-                'wheels_fr',
-                'wheels_rr',
-                'glass',
-                'chassis',
-                'head',
-                'box',
-                'road',
-                'dash',
-              ].map((keypath) => ({ keypath, color: '#FFFFFF' }))}
-              style={styles.loaderLottie}
-            />
-            <Text style={styles.loaderText}>Procesando entrega...</Text>
-            <Text style={styles.loaderSubtext}>
-              {userRol === 'analista'
-                ? 'Después vas a poder usar la cámara o la galería'
-                : 'Abriendo cámara al finalizar'}
+      {Object.keys(uploadStates).length > 0 ? (
+        <View style={styles.colaSlot} pointerEvents="box-none">
+          <Pressable style={styles.colaSlotCard} onPress={() => setColaAbierta((abierta) => !abierta)}>
+            <ActivityIndicator size="small" color="#A0C4FF" />
+            <Text style={styles.colaSlotText} numberOfLines={1}>
+              {Object.keys(uploadStates).length === 1
+                ? textoTrabajoEnCola(Object.values(uploadStates)[0], relojEnvio)
+                : `${Object.keys(uploadStates).length} envíos en curso`}
             </Text>
-          </View>
+            <Ionicons name={colaAbierta ? 'chevron-down' : 'chevron-up'} size={16} color="#8A96AC" />
+          </Pressable>
+          {colaAbierta ? (
+            <View style={styles.colaSlotLista}>
+              {Object.entries(uploadStates).map(([key, job]) => (
+                <Text key={key} style={styles.colaSlotItem}>{textoTrabajoEnCola(job, relojEnvio)}</Text>
+              ))}
+            </View>
+          ) : null}
         </View>
-      )}
+      ) : null}
     </SafeAreaView>
   );
 }
@@ -4081,7 +4057,44 @@ const styles = StyleSheet.create({
     fontSize: 14,
     fontWeight: '700',
   },
-  // Estilos para Loader de Confirmación
+  colaSlot: {
+    position: 'absolute',
+    left: 16,
+    right: 16,
+    bottom: 16,
+    zIndex: 20,
+  },
+  colaSlotCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    backgroundColor: '#1E2A40',
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: '#3A5080',
+  },
+  colaSlotText: {
+    flex: 1,
+    color: '#E8ECF7',
+    fontSize: 13,
+    fontWeight: '600',
+  },
+  colaSlotLista: {
+    marginTop: 6,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    backgroundColor: '#151B29',
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: '#44506A',
+    gap: 6,
+  },
+  colaSlotItem: {
+    color: '#B0BAD0',
+    fontSize: 12,
+  },
   loaderOverlay: {
     position: 'absolute',
     top: 0,
