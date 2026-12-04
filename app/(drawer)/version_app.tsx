@@ -14,6 +14,7 @@ const NATIVE_VERSION = Constants.nativeAppVersion ?? APP_VERSION;
 const BUILD_NUMBER = Constants.nativeBuildVersion ?? '-';
 
 const VERSION_NOTES = [
+  'En pantallas chicas el número de la hoja, la fecha y el chofer se ven completos.',
   'La confirmación de la entrega se envía en segundo plano, en un solo pedido, y se ve cuánto tiempo lleva.',
   'Mejoras en la usabilidad de los filtros de búsqueda.',
   'La foto del remito se envía en segundo plano: se puede seguir con otro remito y, si falla la red, se reintenta.',
