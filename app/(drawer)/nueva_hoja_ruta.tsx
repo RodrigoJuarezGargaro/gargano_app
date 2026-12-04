@@ -2361,11 +2361,11 @@ export default function NuevaHojaRutaScreen() {
                       <View style={styles.routeCardInfoRow}>
                         <View style={styles.routeCardInfoGroup}>
                           <Ionicons name="bus-outline" size={16} color="#6A8AAC" />
-                          <Text style={styles.routeCardInfoText}>{tractor}</Text>
+                          <Text style={styles.routeCardInfoText} numberOfLines={1}>{tractor}</Text>
                         </View>
                         <View style={styles.routeCardInfoGroup}>
                           <Ionicons name="person-outline" size={14} color="#7A8698" />
-                          <Text style={styles.routeCardInfoText}>{chofer}</Text>
+                          <Text style={styles.routeCardInfoText} numberOfLines={1}>{chofer}</Text>
                           {userRol === 'admin' && choferesConNotificaciones.has(chofer) && (
                             <Ionicons 
                               name={choferesConNotificaciones.get(chofer) ? "notifications" : "notifications-off"} 
@@ -2445,9 +2445,6 @@ export default function NuevaHojaRutaScreen() {
                                   {!isDetalleExpanded && observaciones.length > 0 && (
                                     <Text style={styles.detalleTieneObs}>Tiene observaciones</Text>
                                   )}
-                                  {!isDetalleExpanded && envioEstado ? (
-                                    <Text style={styles.detalleTieneObs}>{textoEnvio}</Text>
-                                  ) : null}
                                 </View>
                                 <Ionicons
                                   name={isDetalleExpanded ? 'chevron-up-outline' : 'chevron-down-outline'}
@@ -3243,6 +3240,7 @@ const styles = StyleSheet.create({
   },
   routeCardHeaderLeft: {
     flex: 1,
+    minWidth: 0,
     gap: 6,
   },
   routeCardChevron: {
@@ -3252,16 +3250,22 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
+    flexWrap: 'wrap',
+    columnGap: 8,
+    rowGap: 2,
   },
   routeCardTitle: {
     color: '#E8ECF7',
-    fontSize: 24,
+    fontSize: 22,
     fontWeight: '800',
+    flexGrow: 1,
+    flexShrink: 1,
   },
   routeCardDateRow: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 5,
+    flexShrink: 0,
   },
   routeCardDate: {
     color: '#B0BAD0',
@@ -3272,6 +3276,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
+    gap: 8,
     paddingVertical: 10,
     borderBottomWidth: 1,
     borderBottomColor: '#1E2D45',
@@ -3280,10 +3285,13 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 5,
+    flexShrink: 1,
+    minWidth: 0,
   },
   routeCardInfoText: {
     color: '#8A96AC',
     fontSize: 12,
+    flexShrink: 1,
   },
   detallesBlock: {
     paddingHorizontal: 14,
@@ -3317,6 +3325,7 @@ const styles = StyleSheet.create({
   },
   detalleContent: {
     flex: 1,
+    minWidth: 0,
     paddingBottom: 12,
     borderBottomWidth: 1,
     borderBottomColor: '#1A2540',
@@ -3447,7 +3456,8 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 5,
     paddingHorizontal: 10,
-    height: 30,
+    paddingVertical: 6,
+    minHeight: 30,
     borderRadius: 6,
     backgroundColor: '#1E4A2E',
     borderWidth: 1,
@@ -3458,7 +3468,8 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 5,
     paddingHorizontal: 10,
-    height: 30,
+    paddingVertical: 6,
+    minHeight: 30,
     borderRadius: 6,
     backgroundColor: '#5A2323',
     borderWidth: 1,
@@ -3474,7 +3485,8 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 5,
     paddingHorizontal: 10,
-    height: 30,
+    paddingVertical: 6,
+    minHeight: 30,
     borderRadius: 6,
     backgroundColor: '#1E2A4A',
     borderWidth: 1,
@@ -3490,7 +3502,8 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 5,
     paddingHorizontal: 10,
-    height: 30,
+    paddingVertical: 6,
+    minHeight: 30,
     borderRadius: 6,
     backgroundColor: '#2A3550',
     borderWidth: 1,
@@ -3524,7 +3537,8 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 5,
     paddingHorizontal: 10,
-    height: 30,
+    paddingVertical: 6,
+    minHeight: 30,
     borderRadius: 6,
     backgroundColor: '#5A2323',
     borderWidth: 1,
